@@ -1,5 +1,4 @@
-
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   collection,
   query,
@@ -7,6 +6,8 @@ import {
   onSnapshot,
   addDoc,
   updateDoc,
+  setDoc,
+  deleteDoc,
   doc,
   serverTimestamp,
   getFirestore,
@@ -29,7 +30,6 @@ const db = getFirestore(salesmanAuth.app);
 
 function getToday() {
   const date = new Date();
-
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
@@ -46,10 +46,51 @@ function formatTime(timestamp) {
   });
 }
 
-function formatDate(timestamp) {
-  if (!timestamp?.toDate) return '—';
+function getLocation() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('Is browser mein GPS supported nahi hai.'));
+      return;
+    }
 
-  return timestamp.toDate().toLocaleDateString();
+    navigator.geolocation.getCurrentPosition(
+      position => {
+        resolve({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        });
+      },
+      err => {
+        reject(
+          new Error(
+            err.code === 1
+              ? 'Location permission allow karo.'
+              : err.code === 2
+                ? 'GPS location nahi mil saki.'
+                : 'GPS request timeout ho gayi.'
+          )
+        );
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 20000,
+        maximumAge: 0,
+      }
+    );
+  });
+}
+
+function leaveBadge(status) {
+  if (status === 'approved') {
+    return <span className="badge bg-success">Approved</span>;
+  }
+
+  if (status === 'rejected') {
+    return <span className="badge bg-danger">Rejected</span>;
+  }
+
+  return <span className="badge bg-warning text-dark">Pending</span>;
 }
 
 export default function SalesmanAttendance({ salesmanProfile }) {
@@ -62,17 +103,25 @@ export default function SalesmanAttendance({ salesmanProfile }) {
   const [reason, setReason] = useState('');
 
   const [loading, setLoading] = useState(false);
+  const [attendanceLoaded, setAttendanceLoaded] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [trackingStatus, setTrackingStatus] = useState('');
 
+  const trackingRef = useRef(null);
   const today = getToday();
+  const salesmanId = salesmanProfile?.id;
+
+  const activeId = todayRecord && !todayRecord.checkOutAt
+    ? todayRecord.id
+    : null;
 
   useEffect(() => {
-    if (!salesmanProfile?.id) return;
+    if (!salesmanId) return;
 
     const attendanceQuery = query(
       collection(db, 'attendance'),
-      where('salesmanId', '==', salesmanProfile.id)
+      where('salesmanId', '==', salesmanId)
     );
 
     const unsubscribeAttendance = onSnapshot(
@@ -88,17 +137,20 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         );
 
         setAttendance(records);
-
         setTodayRecord(
           records.find(item => item.date === today) || null
         );
+        setAttendanceLoaded(true);
       },
-      err => setError(`Attendance load nahi hui: ${err.message}`)
+      err => {
+        setError(`Attendance load nahi hui: ${err.message}`);
+        setAttendanceLoaded(false);
+      }
     );
 
     const leaveQuery = query(
       collection(db, 'leaveRequests'),
-      where('salesmanId', '==', salesmanProfile.id)
+      where('salesmanId', '==', salesmanId)
     );
 
     const unsubscribeLeaves = onSnapshot(
@@ -122,45 +174,106 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       unsubscribeAttendance();
       unsubscribeLeaves();
     };
-  }, [salesmanProfile?.id, today]);
+  }, [salesmanId, today]);
 
-  function getLocation() {
-    return new Promise((resolve, reject) => {
-      if (!navigator.geolocation) {
-        reject(new Error('Is mobile browser mein GPS supported nahi hai.'));
-        return;
-      }
+  useEffect(() => {
+    if (!activeId || !salesmanId) return;
 
-      navigator.geolocation.getCurrentPosition(
-        position => {
-          resolve({
-            latitude: position.coords.latitude,
-            longitude: position.coords.longitude,
-            accuracy: position.coords.accuracy,
-          });
-        },
-        err => {
-          reject(
-            new Error(
-              err.code === 1
-                ? 'Location permission allow karo.'
-                : err.code === 2
-                  ? 'GPS location nahi mil saki.'
-                  : 'GPS request timeout ho gayi.'
-            )
+    if (!navigator.geolocation) {
+      setTrackingStatus('Is browser mein GPS supported nahi hai.');
+      return;
+    }
+
+    const liveRef = doc(db, 'liveAttendance', activeId);
+    const tracker = {
+      stopped: false,
+      watchId: null,
+      queue: Promise.resolve(),
+    };
+
+    trackingRef.current = tracker;
+
+    let lastSent = 0;
+    const history = [];
+
+    setTrackingStatus('Current location ka intezar hai...');
+
+    const watchId = navigator.geolocation.watchPosition(
+      position => {
+        if (tracker.stopped) return;
+
+        const now = Date.now();
+        if (lastSent && now - lastSent < 60000) return;
+
+        lastSent = now;
+
+        const location = {
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+          accuracy: position.coords.accuracy,
+        };
+
+        history.push({ time: now, location });
+        if (history.length > 200) history.shift();
+
+        const points = [...history];
+
+        tracker.queue = tracker.queue.then(async () => {
+          if (tracker.stopped) return;
+
+          try {
+            await setDoc(liveRef, {
+              salesmanId,
+              location,
+              updatedAt: serverTimestamp(),
+              history: points,
+            });
+
+            if (!tracker.stopped) {
+              setTrackingStatus('Current location update ho rahi hai.');
+            }
+          } catch (err) {
+            lastSent = 0;
+            if (!tracker.stopped) {
+              setTrackingStatus(
+                `Current location save nahi hui: ${err.message}`
+              );
+            }
+          }
+        });
+      },
+      err => {
+        if (!tracker.stopped) {
+          setTrackingStatus(
+            err.code === 1
+              ? 'Location permission allow karo.'
+              : `GPS error: ${err.message}`
           );
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 20000,
-          maximumAge: 0,
         }
-      );
-    });
-  }
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 20000,
+      }
+    );
+
+    tracker.watchId = watchId;
+
+    return () => {
+      tracker.stopped = true;
+      navigator.geolocation.clearWatch(watchId);
+
+      if (trackingRef.current === tracker) {
+        trackingRef.current = null;
+      }
+    };
+  }, [activeId, salesmanId]);
 
   async function handleCheckIn() {
-    if (loading || todayRecord) return;
+    if (loading || !attendanceLoaded || todayRecord || !salesmanId) {
+      return;
+    }
 
     setLoading(true);
     setError('');
@@ -170,7 +283,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       const location = await getLocation();
 
       await addDoc(collection(db, 'attendance'), {
-        salesmanId: salesmanProfile.id,
+        salesmanId,
         salesmanName: salesmanProfile.name,
         date: today,
         checkInAt: serverTimestamp(),
@@ -188,30 +301,48 @@ export default function SalesmanAttendance({ salesmanProfile }) {
   }
 
   async function handleCheckOut() {
-    if (
-      loading ||
-      !todayRecord ||
-      todayRecord.checkOutAt
-    ) return;
+    if (loading || !todayRecord || todayRecord.checkOutAt) return;
 
     setLoading(true);
     setError('');
     setMessage('');
 
+    let trackerStopped = false;
+
     try {
       const location = await getLocation();
+      const tracker = trackingRef.current;
 
-      await updateDoc(
-        doc(db, 'attendance', todayRecord.id),
-        {
-          checkOutAt: serverTimestamp(),
-          checkOutLocation: location,
-        }
-      );
+      if (tracker) {
+        tracker.stopped = true;
+        navigator.geolocation.clearWatch(tracker.watchId);
+        trackerStopped = true;
+        await tracker.queue;
+      }
+
+      await updateDoc(doc(db, 'attendance', todayRecord.id), {
+        checkOutAt: serverTimestamp(),
+        checkOutLocation: location,
+      });
 
       setMessage('Check Out successful!');
+      setTrackingStatus('');
+
+      try {
+        await deleteDoc(doc(db, 'liveAttendance', todayRecord.id));
+      } catch (err) {
+        setError(
+          `Check Out save ho gaya, lekin live record delete nahi hua: ${err.message}`
+        );
+      }
     } catch (err) {
       setError(err.message || 'Check Out nahi ho saka.');
+
+      if (trackerStopped) {
+        setTrackingStatus(
+          'Tracking ruk gayi hai. Page reload karke dobara check karo.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -219,8 +350,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
   async function handleLeaveSubmit(event) {
     event.preventDefault();
-
-    if (loading) return;
+    if (loading || !salesmanId) return;
 
     setError('');
     setMessage('');
@@ -239,7 +369,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
     try {
       await addDoc(collection(db, 'leaveRequests'), {
-        salesmanId: salesmanProfile.id,
+        salesmanId,
         salesmanName: salesmanProfile.name,
         startDate,
         endDate,
@@ -251,7 +381,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       setStartDate('');
       setEndDate('');
       setReason('');
-
       setMessage('Leave application submit ho gayi.');
     } catch (err) {
       setError(`Leave submit nahi hui: ${err.message}`);
@@ -260,51 +389,27 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     }
   }
 
-  function leaveBadge(status) {
-    if (status === 'approved') {
-      return <span className="badge bg-success">Approved</span>;
-    }
-
-    if (status === 'rejected') {
-      return <span className="badge bg-danger">Rejected</span>;
-    }
-
-    return <span className="badge bg-warning text-dark">Pending</span>;
-  }
-
   const checkedIn = Boolean(todayRecord);
   const checkedOut = Boolean(todayRecord?.checkOutAt);
 
   return (
     <div className="container-fluid py-3">
-
       <h2 className="fw-bold mb-1">Attendance & Leave</h2>
-
       <p className="text-secondary">
         Apni daily attendance aur leave applications manage karo.
       </p>
 
-      {message && (
-        <div className="alert alert-success">{message}</div>
-      )}
+      {message && <div className="alert alert-success">{message}</div>}
+      {error && <div className="alert alert-danger">{error}</div>}
 
-      {error && (
-        <div className="alert alert-danger">{error}</div>
-      )}
-
-      {/* TODAY ATTENDANCE */}
       <div className="card border-0 shadow-sm p-4 mb-4">
-
         <div className="d-flex justify-content-between flex-wrap gap-2">
           <div>
             <h5 className="fw-bold">
               <CalendarDays size={20} className="me-2" />
               Today's Attendance
             </h5>
-
-            <div className="text-secondary">
-              {today}
-            </div>
+            <div className="text-secondary">{today}</div>
           </div>
 
           <span className={`badge align-self-start ${
@@ -323,15 +428,10 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         </div>
 
         <div className="row g-3 mt-3">
-
           <div className="col-md-6">
             <div className="bg-light rounded p-3 h-100">
               <Clock size={20} className="text-success mb-2" />
-
-              <div className="text-secondary small">
-                Check In Time
-              </div>
-
+              <div className="text-secondary small">Check In Time</div>
               <h4 className="fw-bold">
                 {formatTime(todayRecord?.checkInAt)}
               </h4>
@@ -341,31 +441,27 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           <div className="col-md-6">
             <div className="bg-light rounded p-3 h-100">
               <Clock size={20} className="text-primary mb-2" />
-
-              <div className="text-secondary small">
-                Check Out Time
-              </div>
-
+              <div className="text-secondary small">Check Out Time</div>
               <h4 className="fw-bold">
                 {formatTime(todayRecord?.checkOutAt)}
               </h4>
             </div>
           </div>
-
         </div>
 
         <div className="d-flex gap-2 flex-wrap mt-4">
-
           <button
+            type="button"
             className="btn btn-success"
             onClick={handleCheckIn}
-            disabled={loading || checkedIn}
+            disabled={loading || !attendanceLoaded || checkedIn}
           >
             <LogIn size={17} className="me-2" />
             {loading && !checkedIn ? 'Please wait...' : 'Check In'}
           </button>
 
           <button
+            type="button"
             className="btn btn-primary"
             onClick={handleCheckOut}
             disabled={loading || !checkedIn || checkedOut}
@@ -373,7 +469,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             <LogOut size={17} className="me-2" />
             Check Out
           </button>
-
         </div>
 
         <small className="text-secondary mt-3">
@@ -381,17 +476,23 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           Check In aur Check Out par GPS permission zaroori hai.
         </small>
 
+        {activeId && (
+          <div className="alert alert-info mt-3 mb-0">
+            <strong>Current Location:</strong>{' '}
+            {trackingStatus || 'Location start ho rahi hai...'}
+            <div className="small mt-1">
+              Duty ke dauran location company dashboard ko bheji jati hai.
+              Page khula rakhein.
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* ATTENDANCE HISTORY */}
       <div className="card border-0 shadow-sm p-4 mb-4">
-
         <h5 className="fw-bold mb-3">My Attendance History</h5>
 
         <div className="table-responsive">
-
           <table className="table table-hover align-middle">
-
             <thead>
               <tr>
                 <th>Date</th>
@@ -400,16 +501,12 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                 <th>Status</th>
               </tr>
             </thead>
-
             <tbody>
               {attendance.map(record => (
                 <tr key={record.id}>
                   <td>{record.date}</td>
-
                   <td>{formatTime(record.checkInAt)}</td>
-
                   <td>{formatTime(record.checkOutAt)}</td>
-
                   <td>
                     {record.checkOutAt
                       ? <span className="badge bg-success">Completed</span>
@@ -426,29 +523,21 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                 </tr>
               )}
             </tbody>
-
           </table>
-
         </div>
       </div>
 
-      {/* LEAVE APPLICATION */}
       <div className="card border-0 shadow-sm p-4 mb-4">
-
         <h5 className="fw-bold mb-3">
           <CalendarDays size={20} className="me-2" />
           Apply for Leave
         </h5>
 
         <form onSubmit={handleLeaveSubmit}>
-
           <fieldset disabled={loading}>
-
             <div className="row g-3">
-
               <div className="col-md-6">
                 <label className="form-label">Start Date</label>
-
                 <input
                   type="date"
                   className="form-control"
@@ -461,7 +550,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
               <div className="col-md-6">
                 <label className="form-label">End Date</label>
-
                 <input
                   type="date"
                   className="form-control"
@@ -474,7 +562,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
               <div className="col-12">
                 <label className="form-label">Leave Reason</label>
-
                 <textarea
                   className="form-control"
                   rows="3"
@@ -484,7 +571,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                   required
                 />
               </div>
-
             </div>
 
             <button
@@ -495,21 +581,15 @@ export default function SalesmanAttendance({ salesmanProfile }) {
               <Send size={16} className="me-2" />
               {loading ? 'Submitting...' : 'Submit Leave Application'}
             </button>
-
           </fieldset>
-
         </form>
       </div>
 
-      {/* LEAVE HISTORY */}
       <div className="card border-0 shadow-sm p-4">
-
         <h5 className="fw-bold mb-3">My Leave Applications</h5>
 
         <div className="table-responsive">
-
           <table className="table table-hover align-middle">
-
             <thead>
               <tr>
                 <th>From</th>
@@ -518,7 +598,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                 <th>Status</th>
               </tr>
             </thead>
-
             <tbody>
               {leaves.map(leave => (
                 <tr key={leave.id}>
@@ -537,13 +616,9 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                 </tr>
               )}
             </tbody>
-
           </table>
-
         </div>
-
       </div>
-
     </div>
   );
 }
