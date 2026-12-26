@@ -42,7 +42,7 @@ import './App.css';
 import { auth, salesmanAuth, db } from './services/firebase';
 import { enablePushNotifications } from './services/notifications';
 
-import Login from './pages/Login';
+import Login from "./pages/login";
 import Dashboard from './pages/Dashboard';
 import Products from './pages/Products';
 import Sales from './pages/Sales';
