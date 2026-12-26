@@ -675,7 +675,7 @@ export default function App() {
   }, []);
 
   return (
-    <BrowserRouter>
+    <HashRouter>
       <Routes>
         {/* COMPANY LOGIN */}
         <Route
@@ -810,6 +810,6 @@ export default function App() {
           element={<Navigate to="/" replace />}
         />
       </Routes>
-    </BrowserRouter>
+    </HashRouter>
   );
 }
