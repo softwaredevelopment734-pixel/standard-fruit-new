@@ -1,0 +1,257 @@
+
+* {
+  box-sizing: border-box;
+}
+
+:root {
+  --primary-green: #063d2b;
+  --dark-green: #042e21;
+  --accent-gold: #d6ad50;
+  --page-bg: #f4f7f5;
+  --text-dark: #26352e;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: var(--page-bg);
+  color: var(--text-dark);
+}
+
+/* COMPANY LAYOUT */
+
+.company-layout {
+  min-height: 100vh;
+  width: 100%;
+}
+
+/* LEFT SIDEBAR */
+
+.company-sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 260px;
+  height: 100vh;
+  background: var(--primary-green);
+  color: white;
+  display: flex;
+  flex-direction: column;
+  padding: 22px 16px;
+  z-index: 1000;
+  overflow-y: auto;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 25px;
+  border-bottom: 1px solid rgba(255,255,255,0.15);
+  margin-bottom: 25px;
+  color: white;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.sidebar-label {
+  color: #b8d0c5;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  padding: 0 12px;
+  margin-bottom: 12px;
+}
+
+.sidebar-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-link {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  padding: 13px 14px;
+  color: #e0eee7;
+  text-decoration: none;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: all 0.2s ease;
+}
+
+.sidebar-link:hover {
+  background: rgba(255,255,255,0.1);
+  color: white;
+}
+
+.sidebar-link.active {
+  background: var(--accent-gold);
+  color: #173526;
+}
+
+.sidebar-bottom {
+  margin-top: auto;
+  padding-top: 20px;
+  border-top: 1px solid rgba(255,255,255,0.15);
+}
+
+.admin-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px;
+  color: white;
+}
+
+.admin-avatar {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--accent-gold);
+  color: #173526;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+
+.sidebar-logout {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  margin-top: 10px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(255,255,255,0.08);
+  color: white;
+  cursor: pointer;
+}
+
+.sidebar-logout:hover {
+  background: rgba(255,255,255,0.17);
+}
+
+.sidebar-close {
+  display: none;
+}
+
+/* RIGHT SIDE CONTENT */
+
+.company-main {
+  min-height: 100vh;
+  margin-left: 260px;
+  width: calc(100% - 260px);
+}
+
+.company-topbar {
+  min-height: 65px;
+  background: white;
+  border-bottom: 1px solid #e6ece8;
+  display: flex;
+  align-items: center;
+  padding: 12px 25px;
+  gap: 15px;
+}
+
+.company-content {
+  padding: 28px;
+  width: 100%;
+  min-height: calc(100vh - 65px);
+}
+
+/* HAMBURGER */
+
+.sidebar-toggle {
+  display: none;
+  border: none;
+  background: var(--primary-green);
+  color: white;
+  border-radius: 7px;
+  padding: 8px 10px;
+  cursor: pointer;
+}
+
+.sidebar-overlay {
+  display: none;
+}
+
+/* GENERAL PAGE STYLING */
+
+.company-content h1,
+.company-content h2,
+.company-content h3 {
+  color: var(--primary-green);
+}
+
+.company-content .card {
+  border: 1px solid #e8eee9;
+  border-radius: 12px;
+  box-shadow: 0 3px 12px rgba(0,0,0,0.04);
+}
+
+.company-content .btn-success {
+  background: var(--primary-green);
+  border-color: var(--primary-green);
+}
+
+.company-content .btn-success:hover {
+  background: var(--dark-green);
+  border-color: var(--dark-green);
+}
+
+/* MOBILE RESPONSIVE */
+
+@media (max-width: 768px) {
+  .company-sidebar {
+    width: 260px;
+    transform: translateX(-100%);
+    transition: transform 0.3s ease;
+  }
+
+  .company-sidebar.sidebar-open {
+    transform: translateX(0);
+  }
+
+  .sidebar-close {
+    display: flex;
+    margin-left: auto;
+    border: none;
+    background: transparent;
+    color: white;
+    font-size: 22px;
+    cursor: pointer;
+  }
+
+  .sidebar-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.45);
+    z-index: 999;
+  }
+
+  .company-main {
+    margin-left: 0;
+    width: 100%;
+  }
+
+  .sidebar-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .company-content {
+    padding: 18px 14px;
+  }
+
+  .company-topbar {
+    padding: 12px 15px;
+  }
+}
