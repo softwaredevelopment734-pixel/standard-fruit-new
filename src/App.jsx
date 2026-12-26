@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 
 import {
-  BrowserRouter,
+  HashRouter,
   Routes,
   Route,
   Navigate,
