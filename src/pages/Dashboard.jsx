@@ -365,16 +365,15 @@ export default function Dashboard() {
       );
 
       let status = 'Not Checked In';
-
-      if (isSunday) {
-        status = 'Weekly Off';
-      } else if (record) {
-        status = record.checkOutAt
-          ? 'Completed'
-          : 'Checked In';
-      } else if (leave) {
-        status = 'On Leave';
-      }
+if (isSunday) {
+  status = 'Weekly Off';
+} else if (record) {
+  status = record.checkOutAt
+    ? 'Completed'
+    : 'Checked In';
+} else if (leave) {
+  status = 'On Leave';
+}
 
       return {
         id: salesman.id,

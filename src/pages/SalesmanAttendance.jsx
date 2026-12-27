@@ -12,9 +12,7 @@ import {
   serverTimestamp,
   getFirestore,
 } from 'firebase/firestore';
-
 import { salesmanAuth } from '../services/firebase';
-
 import {
   MapPin,
   Clock,
@@ -23,7 +21,6 @@ import {
   CalendarDays,
   Send,
 } from 'lucide-react';
-
 import 'bootstrap/dist/css/bootstrap.min.css';
 
 const db = getFirestore(salesmanAuth.app);
@@ -33,17 +30,22 @@ function getToday() {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
-
   return `${year}-${month}-${day}`;
 }
 
 function formatTime(timestamp) {
   if (!timestamp?.toDate) return 'Pending';
-
   return timestamp.toDate().toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
   });
+}
+
+function gpsError(err) {
+  if (err.code === 1) return 'Location permission allow karo.';
+  if (err.code === 2) return 'GPS location nahi mil saki.';
+  if (err.code === 3) return 'GPS request timeout ho gayi.';
+  return err.message || 'GPS error.';
 }
 
 function getLocation() {
@@ -54,24 +56,12 @@ function getLocation() {
     }
 
     navigator.geolocation.getCurrentPosition(
-      position => {
-        resolve({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-        });
-      },
-      err => {
-        reject(
-          new Error(
-            err.code === 1
-              ? 'Location permission allow karo.'
-              : err.code === 2
-                ? 'GPS location nahi mil saki.'
-                : 'GPS request timeout ho gayi.'
-          )
-        );
-      },
+      position => resolve({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      }),
+      err => reject(new Error(gpsError(err))),
       {
         enableHighAccuracy: true,
         timeout: 20000,
@@ -85,11 +75,9 @@ function leaveBadge(status) {
   if (status === 'approved') {
     return <span className="badge bg-success">Approved</span>;
   }
-
   if (status === 'rejected') {
     return <span className="badge bg-danger">Rejected</span>;
   }
-
   return <span className="badge bg-warning text-dark">Pending</span>;
 }
 
@@ -97,27 +85,27 @@ export default function SalesmanAttendance({ salesmanProfile }) {
   const [todayRecord, setTodayRecord] = useState(null);
   const [attendance, setAttendance] = useState([]);
   const [leaves, setLeaves] = useState([]);
-
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [reason, setReason] = useState('');
-
   const [loading, setLoading] = useState(false);
   const [attendanceLoaded, setAttendanceLoaded] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [trackingStatus, setTrackingStatus] = useState('');
+  const [trackingVersion, setTrackingVersion] = useState(0);
 
   const trackingRef = useRef(null);
   const today = getToday();
   const salesmanId = salesmanProfile?.id;
-
   const activeId = todayRecord && !todayRecord.checkOutAt
     ? todayRecord.id
     : null;
 
   useEffect(() => {
     if (!salesmanId) return;
+    setAttendanceLoaded(false);
+    setTodayRecord(null);
 
     const attendanceQuery = query(
       collection(db, 'attendance'),
@@ -131,15 +119,11 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           ...item.data(),
           id: item.id,
         }));
-
         records.sort((a, b) =>
           String(b.date).localeCompare(String(a.date))
         );
-
         setAttendance(records);
-        setTodayRecord(
-          records.find(item => item.date === today) || null
-        );
+        setTodayRecord(records.find(item => item.date === today) || null);
         setAttendanceLoaded(true);
       },
       err => {
@@ -160,11 +144,9 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           ...item.data(),
           id: item.id,
         }));
-
         records.sort((a, b) =>
           String(b.startDate).localeCompare(String(a.startDate))
         );
-
         setLeaves(records);
       },
       err => setError(`Leave records load nahi huay: ${err.message}`)
@@ -190,22 +172,14 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       watchId: null,
       queue: Promise.resolve(),
     };
-
     trackingRef.current = tracker;
 
-    let lastSent = 0;
     const history = [];
-
     setTrackingStatus('Current location ka intezar hai...');
 
-    const watchId = navigator.geolocation.watchPosition(
+    tracker.watchId = navigator.geolocation.watchPosition(
       position => {
         if (tracker.stopped) return;
-
-        const now = Date.now();
-        if (lastSent && now - lastSent < 60000) return;
-
-        lastSent = now;
 
         const location = {
           latitude: position.coords.latitude,
@@ -213,9 +187,8 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           accuracy: position.coords.accuracy,
         };
 
-        history.push({ time: now, location });
+        history.push({ time: position.timestamp, location });
         if (history.length > 200) history.shift();
-
         const points = [...history];
 
         tracker.queue = tracker.queue.then(async () => {
@@ -228,27 +201,19 @@ export default function SalesmanAttendance({ salesmanProfile }) {
               updatedAt: serverTimestamp(),
               history: points,
             });
-
             if (!tracker.stopped) {
-              setTrackingStatus('Current location update ho rahi hai.');
+              setTrackingStatus('Location company dashboard ko bhej di gayi.');
             }
           } catch (err) {
-            lastSent = 0;
             if (!tracker.stopped) {
-              setTrackingStatus(
-                `Current location save nahi hui: ${err.message}`
-              );
+              setTrackingStatus(`Location save nahi hui: ${err.message}`);
             }
           }
         });
       },
       err => {
         if (!tracker.stopped) {
-          setTrackingStatus(
-            err.code === 1
-              ? 'Location permission allow karo.'
-              : `GPS error: ${err.message}`
-          );
+          setTrackingStatus(gpsError(err));
         }
       },
       {
@@ -258,22 +223,15 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       }
     );
 
-    tracker.watchId = watchId;
-
     return () => {
       tracker.stopped = true;
-      navigator.geolocation.clearWatch(watchId);
-
-      if (trackingRef.current === tracker) {
-        trackingRef.current = null;
-      }
+      navigator.geolocation.clearWatch(tracker.watchId);
+      if (trackingRef.current === tracker) trackingRef.current = null;
     };
-  }, [activeId, salesmanId]);
+  }, [activeId, salesmanId, trackingVersion]);
 
   async function handleCheckIn() {
-    if (loading || !attendanceLoaded || todayRecord || !salesmanId) {
-      return;
-    }
+    if (loading || !attendanceLoaded || todayRecord || !salesmanId) return;
 
     setLoading(true);
     setError('');
@@ -281,7 +239,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
     try {
       const location = await getLocation();
-
       await addDoc(collection(db, 'attendance'), {
         salesmanId,
         salesmanName: salesmanProfile.name,
@@ -291,7 +248,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         checkOutAt: null,
         checkOutLocation: null,
       });
-
       setMessage('Check In successful!');
     } catch (err) {
       setError(err.message || 'Check In nahi ho saka.');
@@ -306,7 +262,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     setLoading(true);
     setError('');
     setMessage('');
-
     let trackerStopped = false;
 
     try {
@@ -331,18 +286,11 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       try {
         await deleteDoc(doc(db, 'liveAttendance', todayRecord.id));
       } catch (err) {
-        setError(
-          `Check Out save ho gaya, lekin live record delete nahi hua: ${err.message}`
-        );
+        setError(`Check Out save ho gaya, live record delete nahi hua: ${err.message}`);
       }
     } catch (err) {
       setError(err.message || 'Check Out nahi ho saka.');
-
-      if (trackerStopped) {
-        setTrackingStatus(
-          'Tracking ruk gayi hai. Page reload karke dobara check karo.'
-        );
-      }
+      if (trackerStopped) setTrackingVersion(value => value + 1);
     } finally {
       setLoading(false);
     }
@@ -351,7 +299,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
   async function handleLeaveSubmit(event) {
     event.preventDefault();
     if (loading || !salesmanId) return;
-
     setError('');
     setMessage('');
 
@@ -359,14 +306,12 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       setError('Leave ki tamam details fill karo.');
       return;
     }
-
     if (endDate < startDate) {
       setError('End date, start date se pehle nahi ho sakti.');
       return;
     }
 
     setLoading(true);
-
     try {
       await addDoc(collection(db, 'leaveRequests'), {
         salesmanId,
@@ -377,7 +322,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         status: 'pending',
         createdAt: serverTimestamp(),
       });
-
       setStartDate('');
       setEndDate('');
       setReason('');
@@ -411,19 +355,12 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             </h5>
             <div className="text-secondary">{today}</div>
           </div>
-
           <span className={`badge align-self-start ${
-            checkedOut
-              ? 'bg-success'
-              : checkedIn
-                ? 'bg-warning text-dark'
-                : 'bg-secondary'
+            checkedOut ? 'bg-success' :
+              checkedIn ? 'bg-warning text-dark' : 'bg-secondary'
           }`}>
-            {checkedOut
-              ? 'Duty Completed'
-              : checkedIn
-                ? 'Present - Checked In'
-                : 'Not Checked In'}
+            {checkedOut ? 'Duty Completed' :
+              checkedIn ? 'Present - Checked In' : 'Not Checked In'}
           </span>
         </div>
 
@@ -432,19 +369,14 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             <div className="bg-light rounded p-3 h-100">
               <Clock size={20} className="text-success mb-2" />
               <div className="text-secondary small">Check In Time</div>
-              <h4 className="fw-bold">
-                {formatTime(todayRecord?.checkInAt)}
-              </h4>
+              <h4 className="fw-bold">{formatTime(todayRecord?.checkInAt)}</h4>
             </div>
           </div>
-
           <div className="col-md-6">
             <div className="bg-light rounded p-3 h-100">
               <Clock size={20} className="text-primary mb-2" />
               <div className="text-secondary small">Check Out Time</div>
-              <h4 className="fw-bold">
-                {formatTime(todayRecord?.checkOutAt)}
-              </h4>
+              <h4 className="fw-bold">{formatTime(todayRecord?.checkOutAt)}</h4>
             </div>
           </div>
         </div>
@@ -459,7 +391,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             <LogIn size={17} className="me-2" />
             {loading && !checkedIn ? 'Please wait...' : 'Check In'}
           </button>
-
           <button
             type="button"
             className="btn btn-primary"
@@ -490,15 +421,11 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
       <div className="card border-0 shadow-sm p-4 mb-4">
         <h5 className="fw-bold mb-3">My Attendance History</h5>
-
         <div className="table-responsive">
           <table className="table table-hover align-middle">
             <thead>
               <tr>
-                <th>Date</th>
-                <th>Check In</th>
-                <th>Check Out</th>
-                <th>Status</th>
+                <th>Date</th><th>Check In</th><th>Check Out</th><th>Status</th>
               </tr>
             </thead>
             <tbody>
@@ -514,13 +441,10 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                   </td>
                 </tr>
               ))}
-
               {attendance.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-center text-secondary">
-                    No attendance records yet.
-                  </td>
-                </tr>
+                <tr><td colSpan={4} className="text-center text-secondary">
+                  No attendance records yet.
+                </td></tr>
               )}
             </tbody>
           </table>
@@ -532,52 +456,27 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           <CalendarDays size={20} className="me-2" />
           Apply for Leave
         </h5>
-
         <form onSubmit={handleLeaveSubmit}>
           <fieldset disabled={loading}>
             <div className="row g-3">
               <div className="col-md-6">
                 <label className="form-label">Start Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={startDate}
-                  min={today}
-                  onChange={e => setStartDate(e.target.value)}
-                  required
-                />
+                <input type="date" className="form-control" value={startDate}
+                  min={today} onChange={e => setStartDate(e.target.value)} required />
               </div>
-
               <div className="col-md-6">
                 <label className="form-label">End Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={endDate}
-                  min={startDate || today}
-                  onChange={e => setEndDate(e.target.value)}
-                  required
-                />
+                <input type="date" className="form-control" value={endDate}
+                  min={startDate || today} onChange={e => setEndDate(e.target.value)} required />
               </div>
-
               <div className="col-12">
                 <label className="form-label">Leave Reason</label>
-                <textarea
-                  className="form-control"
-                  rows="3"
-                  value={reason}
+                <textarea className="form-control" rows="3" value={reason}
                   onChange={e => setReason(e.target.value)}
-                  placeholder="Leave ki wajah likho..."
-                  required
-                />
+                  placeholder="Leave ki wajah likho..." required />
               </div>
             </div>
-
-            <button
-              type="submit"
-              className="btn btn-success mt-3"
-              disabled={loading}
-            >
+            <button type="submit" className="btn btn-success mt-3" disabled={loading}>
               <Send size={16} className="me-2" />
               {loading ? 'Submitting...' : 'Submit Leave Application'}
             </button>
@@ -587,16 +486,10 @@ export default function SalesmanAttendance({ salesmanProfile }) {
 
       <div className="card border-0 shadow-sm p-4">
         <h5 className="fw-bold mb-3">My Leave Applications</h5>
-
         <div className="table-responsive">
           <table className="table table-hover align-middle">
             <thead>
-              <tr>
-                <th>From</th>
-                <th>To</th>
-                <th>Reason</th>
-                <th>Status</th>
-              </tr>
+              <tr><th>From</th><th>To</th><th>Reason</th><th>Status</th></tr>
             </thead>
             <tbody>
               {leaves.map(leave => (
@@ -607,13 +500,10 @@ export default function SalesmanAttendance({ salesmanProfile }) {
                   <td>{leaveBadge(leave.status)}</td>
                 </tr>
               ))}
-
               {leaves.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="text-center text-secondary">
-                    No leave applications yet.
-                  </td>
-                </tr>
+                <tr><td colSpan={4} className="text-center text-secondary">
+                  No leave applications yet.
+                </td></tr>
               )}
             </tbody>
           </table>
