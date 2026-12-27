@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   collection,
   onSnapshot,
@@ -21,6 +21,7 @@ function getOrderItems(order) {
     quantity: order.quantity,
     unit: 'bottle',
     unitQuantity: order.quantity,
+    totalAmount: order.totalAmount,
   }];
 }
 
@@ -43,8 +44,17 @@ function lineTotal(item) {
   return Number(
     item.totalAmount ??
       Number(item.unitQuantity ?? item.quantity ?? 0) *
-        Number(item.salePrice ?? 0)
+      Number(item.salePrice ?? 0)
   );
+}
+
+function orderTime(order) {
+  const value = order.createdAt ?? order.orderDate;
+  if (value?.toMillis) return value.toMillis();
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return value;
+  const parsed = Date.parse(value || '');
+  return Number.isFinite(parsed) ? parsed : 0;
 }
 
 const invoiceCSS = `
@@ -82,7 +92,6 @@ const invoiceCSS = `
   .invoice-table th {
     background: #20583b;
     color: white;
-    text-align: center;
   }
   .invoice-table th, .invoice-table td {
     border: 1px solid #b7cabc;
@@ -138,7 +147,28 @@ export default function CompanyOrders() {
   const [error, setError] = useState('');
   const [busyId, setBusyId] = useState('');
   const [invoice, setInvoice] = useState(null);
-  const [clNumber, setClNumber] = useState('');
+
+  useEffect(() => onSnapshot(collection(db, 'orders'), snapshot => {
+    const records = snapshot.docs.map(item => ({
+      ...item.data(),
+      id: item.id,
+    }));
+    setOrders(records);
+    setLoading(false);
+  }, err => {
+    setError(err.message);
+    setLoading(false);
+  }), []);
+
+  // Number all orders from oldest to newest, then show newest first.
+  const numberedOrders = useMemo(() => {
+    return [...orders]
+      .sort((a, b) =>
+        orderTime(a) - orderTime(b) || a.id.localeCompare(b.id)
+      )
+      .map((order, index) => ({ ...order, orderNumber: index + 1 }))
+      .reverse();
+  }, [orders]);
 
   useEffect(() => {
     if (invoice) {
@@ -148,23 +178,6 @@ export default function CompanyOrders() {
       });
     }
   }, [invoice]);
-
-  useEffect(() => onSnapshot(collection(db, 'orders'), snapshot => {
-    const records = snapshot.docs.map(item => ({
-      ...item.data(),
-      id: item.id,
-    }));
-
-    records.sort((a, b) =>
-      String(b.orderDate || '').localeCompare(String(a.orderDate || ''))
-    );
-
-    setOrders(records);
-    setLoading(false);
-  }, err => {
-    setError(err.message);
-    setLoading(false);
-  }), []);
 
   async function reviewOrder(orderId, status) {
     if (busyId) return;
@@ -187,40 +200,30 @@ export default function CompanyOrders() {
 
         if (status === 'confirmed') {
           const items = getOrderItems(order);
-          if (!items.length) {
-            throw new Error('Order mein product nahi hai.');
-          }
+          if (!items.length) throw new Error('Order mein product nahi hai.');
 
           const quantities = new Map();
           for (const item of items) {
             const quantity = item.quantity;
-            if (
-              !item.productId ||
-              typeof item.productId !== 'string' ||
-              !Number.isInteger(quantity) ||
-              quantity <= 0
-            ) {
+            if (!item.productId || typeof item.productId !== 'string' ||
+                !Number.isInteger(quantity) || quantity <= 0) {
               throw new Error('Product ID ya bottle quantity sahi nahi hai.');
             }
-            quantities.set(
-              item.productId,
-              (quantities.get(item.productId) || 0) + quantity
-            );
+            quantities.set(item.productId,
+              (quantities.get(item.productId) || 0) + quantity);
           }
 
           const updates = [];
           for (const [productId, quantity] of quantities) {
             const ref = doc(db, 'products', productId);
             const productSnap = await transaction.get(ref);
-            if (!productSnap.exists()) {
-              throw new Error('Product nahi mila.');
-            }
+            if (!productSnap.exists()) throw new Error('Product nahi mila.');
 
             const product = productSnap.data();
             const perCarton = Number(product.bottlesPerCarton);
-            const stock = Number(
-              product.totalBottles ?? Number(product.cartons) * perCarton
-            );
+            const stock = Number(product.totalBottles ??
+              Number(product.cartons) * perCarton);
+
             if (!Number.isInteger(stock) || stock < quantity) {
               throw new Error(`${product.name || 'Product'} ka stock kam hai.`);
             }
@@ -253,42 +256,11 @@ export default function CompanyOrders() {
 
   function openInvoice(order) {
     setError('');
-    setClNumber(order.invoice?.clNumber || '');
-    setInvoice(order);
-  }
-
-  async function saveInvoice(event) {
-    event.preventDefault();
-    if (!invoice || busyId || !clNumber.trim()) return;
-
-    setBusyId(invoice.id);
-    setError('');
-
-    try {
-      const result = await runTransaction(db, async transaction => {
-        const ref = doc(db, 'orders', invoice.id);
-        const snap = await transaction.get(ref);
-        if (!snap.exists() || snap.data().status !== 'confirmed') {
-          throw new Error('Sirf confirmed order ki invoice ban sakti hai.');
-        }
-
-        const order = snap.data();
-        const details = {
-          number: order.invoice?.number || `INV-${invoice.id}`,
-          date: order.invoice?.date || today(),
-          clNumber: clNumber.trim(),
-        };
-
-        transaction.update(ref, { invoice: details });
-        return { ...order, id: invoice.id, invoice: details };
-      });
-
-      setInvoice(result);
-    } catch (err) {
-      setError(err.message || 'Invoice save nahi ho saki.');
-    } finally {
-      setBusyId('');
-    }
+    setInvoice({
+      ...order,
+      invoiceNumber: `INV-${order.orderNumber}-${Date.now()}`,
+      invoiceDate: today(),
+    });
   }
 
   return (
@@ -298,24 +270,22 @@ export default function CompanyOrders() {
       <div className="card border-0 shadow-sm p-4">
         <h2 className="fw-bold">Orders Management</h2>
         <p className="text-secondary">Salesmen ke submitted orders.</p>
-        {error && !invoice && (
-          <div className="alert alert-danger">{error}</div>
-        )}
+        {error && <div className="alert alert-danger">{error}</div>}
 
         {loading ? <p>Loading orders...</p> : (
           <div className="table-responsive">
             <table className="table table-hover align-middle">
               <thead>
                 <tr>
-                  {['Date', 'Salesman', 'Customer', 'Products',
-                    'Quantity', 'Total', 'Status', 'Action'].map(h =>
-                    <th key={h}>{h}</th>
-                  )}
+                  {['Order No.', 'Date', 'Salesman', 'Customer',
+                    'Products', 'Quantity', 'Total', 'Status', 'Action']
+                    .map(h => <th key={h}>{h}</th>)}
                 </tr>
               </thead>
               <tbody>
-                {orders.map(order => (
+                {numberedOrders.map(order => (
                   <tr key={order.id}>
+                    <td>{order.orderNumber}</td>
                     <td>{order.orderDate}</td>
                     <td>{order.salesmanName}</td>
                     <td>
@@ -341,37 +311,34 @@ export default function CompanyOrders() {
                         order.status === 'confirmed' ? 'bg-success' :
                         order.status === 'rejected' ? 'bg-danger' :
                         'bg-warning text-dark'
-                      )}>
-                        {order.status}
-                      </span>
+                      )}>{order.status}</span>
                     </td>
                     <td>
                       {order.status === 'pending' && (
                         <div className="d-flex gap-2">
-                          <button className="btn btn-success btn-sm"
+                          <button type="button" className="btn btn-success btn-sm"
                             disabled={!!busyId}
                             onClick={() => reviewOrder(order.id, 'confirmed')}>
                             Confirm
                           </button>
-                          <button className="btn btn-danger btn-sm"
+                          <button type="button" className="btn btn-danger btn-sm"
                             disabled={!!busyId}
                             onClick={() => reviewOrder(order.id, 'rejected')}>
                             Reject
                           </button>
                         </div>
                       )}
-
                       {order.status === 'confirmed' && (
-                        <button className="btn btn-success btn-sm"
+                        <button type="button" className="btn btn-success btn-sm"
                           onClick={() => openInvoice(order)}>
-                          {order.invoice ? 'View Invoice' : 'Create Invoice'}
+                          Create Invoice
                         </button>
                       )}
                     </td>
                   </tr>
                 ))}
-                {!orders.length && (
-                  <tr><td colSpan={8}>No orders found.</td></tr>
+                {!numberedOrders.length && (
+                  <tr><td colSpan={9}>No orders found.</td></tr>
                 )}
               </tbody>
             </table>
@@ -381,31 +348,13 @@ export default function CompanyOrders() {
 
       {invoice && (
         <div id="invoice-panel" className="mt-4">
-          <div className="invoice-controls mb-3">
-            {error && <div className="alert alert-danger">{error}</div>}
-
-            {!invoice.invoice ? (
-              <form onSubmit={saveInvoice} className="d-flex gap-2 flex-wrap">
-                <input
-                  className="form-control"
-                  style={{ maxWidth: 220 }}
-                  placeholder="CL Number"
-                  value={clNumber}
-                  required
-                  onChange={e => setClNumber(e.target.value)}
-                />
-                <button className="btn btn-success" disabled={!!busyId}>
-                  {busyId ? 'Saving...' : 'Save Invoice'}
-                </button>
-              </form>
-            ) : (
-              <button className="btn btn-success" onClick={() => window.print()}>
-                Print / Save PDF
-              </button>
-            )}
-
-            <button className="btn btn-outline-secondary mt-2"
-              disabled={!!busyId} onClick={() => setInvoice(null)}>
+          <div className="invoice-controls mb-3 d-flex gap-2">
+            <button type="button" className="btn btn-success"
+              onClick={() => window.print()}>
+              Print / Share PDF
+            </button>
+            <button type="button" className="btn btn-outline-secondary"
+              onClick={() => setInvoice(null)}>
               Close
             </button>
           </div>
@@ -421,9 +370,9 @@ export default function CompanyOrders() {
               </header>
 
               <div className="invoice-meta">
-                <div><strong>Order No:</strong> {invoice.id}</div>
-                <div><strong>Invoice No:</strong> {invoice.invoice?.number || 'Preview'}</div>
-                <div><strong>Date:</strong> {invoice.invoice?.date || today()}</div>
+                <div><strong>Order No:</strong> {invoice.orderNumber}</div>
+                <div><strong>Invoice No:</strong> {invoice.invoiceNumber}</div>
+                <div><strong>Date:</strong> {invoice.invoiceDate}</div>
               </div>
 
               <p><strong>Customer:</strong> {invoice.customerName}</p>
@@ -443,7 +392,7 @@ export default function CompanyOrders() {
                     const unit = item.unit || 'bottle';
                     return (
                       <tr key={i}>
-                        <td>{invoice.invoice?.clNumber || clNumber || '—'}</td>
+                        <td>P{i + 1}</td>
                         <td>{item.productName}</td>
                         <td>{qty} {unit}{Number(qty) !== 1 ? 's' : ''}</td>
                         <td>{money(lineTotal(item))}</td>

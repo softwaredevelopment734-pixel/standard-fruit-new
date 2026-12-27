@@ -1,4 +1,3 @@
-
 import { useEffect, useRef, useState } from 'react';
 
 import {
@@ -34,6 +33,7 @@ import {
   Bell,
   CalendarDays,
   RefreshCw,
+  Trophy,
 } from 'lucide-react';
 
 import 'bootstrap/dist/css/bootstrap.min.css';
@@ -42,7 +42,7 @@ import './App.css';
 import { auth, salesmanAuth, db } from './services/firebase';
 import { enablePushNotifications } from './services/notifications';
 
-import Login from "./pages/login";
+import Login from './pages/login';
 import Dashboard from './pages/Dashboard';
 import Products from './pages/Products';
 import Sales from './pages/Sales';
@@ -54,6 +54,7 @@ import SalesmanReplacements from './pages/SalesmanReplacements';
 import CompanyOrders from './pages/CompanyOrders';
 import CompanyAttendance from './pages/CompanyAttendance';
 import CompanyReplacements from './pages/CompanyReplacements';
+import CustomerRanking from './pages/CustomerRanking';
 
 const COMPANY_UID = 'LVF0Yq84vfWU2wWHVtwvHZmhAWm1';
 
@@ -279,6 +280,11 @@ function CompanyLayout() {
       icon: ClipboardList,
     },
     {
+      title: 'Customer Wise Ranking',
+      path: '/company/customer-ranking',
+      icon: Trophy,
+    },
+    {
       title: 'Replacement Management',
       path: '/company/replacements',
       icon: RefreshCw,
@@ -409,8 +415,7 @@ function CompanyLayout() {
                 pushStatus === 'Push registered'
               }
             >
-              <Bell size={16} />
-              {' '}
+              <Bell size={16} />{' '}
               {pushStatus === 'Push registered'
                 ? 'Push Registered'
                 : 'Enable Push Notifications'}
@@ -790,6 +795,11 @@ export default function App() {
             <Route
               path="company/orders"
               element={<CompanyOrders />}
+            />
+
+            <Route
+              path="company/customer-ranking"
+              element={<CustomerRanking />}
             />
 
             <Route
