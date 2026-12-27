@@ -365,7 +365,8 @@ export default function CompanyOrders() {
                 <h1>STANDARD FRUIT PRODUCTS</h1>
                 <p className="mb-0">
                   High Class Manufacturer of Syrups, Distillates,
-                  Pickles and Organic Vinegars
+                  Pickles and Organic Vinegars                     
+                                 Lic #: 17436
                 </p>
               </header>
 

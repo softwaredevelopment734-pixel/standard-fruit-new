@@ -14,6 +14,7 @@ import {
   useMap,
 } from 'react-leaflet';
 import 'leaflet/dist/leaflet.css';
+import 'bootstrap/dist/css/bootstrap.min.css';
 import { db } from '../services/firebase';
 
 function toDate(value) {
@@ -29,6 +30,11 @@ function formatTime(value) {
   return date ? date.toLocaleString('en-PK') : '—';
 }
 
+function currentMonth() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
 function getPosition(record) {
   const location = record?.location;
   if (location?.latitude == null || location?.longitude == null) return null;
@@ -42,19 +48,16 @@ function getPosition(record) {
 
 function FollowLocation({ lat, lng }) {
   const map = useMap();
-
   useEffect(() => {
     map.setView([lat, lng], map.getZoom(), { animate: true });
   }, [map, lat, lng]);
-
   return null;
 }
 
 function SalesmanMap({ live, name }) {
   const position = getPosition(live);
-
   if (!position) {
-    return <p>Abhi live location nahi aayi.</p>;
+    return <p className="text-secondary">Abhi current location nahi aayi.</p>;
   }
 
   return (
@@ -86,26 +89,39 @@ function SalesmanMap({ live, name }) {
 function useCollection(name) {
   const [rows, setRows] = useState([]);
   const [error, setError] = useState('');
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     return onSnapshot(
       collection(db, name),
-      (snapshot) => {
-        setRows(snapshot.docs.map((item) => ({
+      { includeMetadataChanges: true },
+      snapshot => {
+        // Live map ke liye server se confirmed data ka intezar karo.
+        if (snapshot.metadata.fromCache) {
+          setLoaded(false);
+          setRows([]);
+          return;
+        }
+        setRows(snapshot.docs.map(item => ({
           ...item.data(),
           id: item.id,
         })));
         setError('');
+        setLoaded(true);
       },
-      (err) => setError(`${name}: ${err.message}`),
+      err => {
+        setRows([]);
+        setLoaded(false);
+        setError(`${name}: ${err.message}`);
+      }
     );
   }, [name]);
 
-  return { rows, error };
+  return { rows, error, loaded };
 }
 
 function salesmanId(record) {
-  return record.salesmanId || record.userId || '';
+  return record?.salesmanId || record?.userId || '';
 }
 
 function csvCell(value) {
@@ -120,32 +136,31 @@ export default function CompanyAttendance() {
   const salesmen = useCollection('salesmen');
   const leaves = useCollection('leaveRequests');
   const [selectedId, setSelectedId] = useState('');
-  const [month, setMonth] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  });
+  const [month, setMonth] = useState(currentMonth);
   const [actionError, setActionError] = useState('');
 
-  const active = useMemo(
-    () => attendance.rows.filter((r) => r.checkInAt && !r.checkOutAt),
-    [attendance.rows],
-  );
+  const active = useMemo(() => {
+    if (!attendance.loaded) return [];
+    return attendance.rows.filter(r => r.checkInAt && !r.checkOutAt);
+  }, [attendance.rows, attendance.loaded]);
 
-  const selected = active.find((r) => r.id === selectedId) || active[0];
-  const liveRecord = selected
-    ? live.rows.find((r) => r.id === selected.id)
-      || live.rows.find((r) => r.attendanceId === selected.id)
+  const selected = active.find(r => r.id === selectedId) || null;
+
+  const liveRecord = selected && live.loaded
+    ? live.rows.find(r =>
+      (r.id === selected.id || r.attendanceId === selected.id)
+      && salesmanId(r) === salesmanId(selected)
+    ) || null
     : null;
 
   function nameOf(record) {
     if (!record) return 'Salesman';
-    const person = salesmen.rows.find(
-      (s) => s.id === salesmanId(record) || s.uid === salesmanId(record),
-    );
+    const id = salesmanId(record);
+    const person = salesmen.rows.find(s => s.id === id || s.uid === id);
     return record.salesmanName || person?.name || person?.fullName || 'Salesman';
   }
 
-  const monthly = attendance.rows.filter((r) => {
+  const monthly = attendance.rows.filter(r => {
     const date = toDate(r.checkInAt);
     if (!date) return false;
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
@@ -166,14 +181,14 @@ export default function CompanyAttendance() {
 
   function exportCSV() {
     const rows = [
-      ['Salesman', 'Check in', 'Check out'],
-      ...monthly.map((r) => [
-        nameOf(r), formatTime(r.checkInAt), formatTime(r.checkOutAt),
+      ['Salesman', 'Date', 'Check in', 'Check out'],
+      ...monthly.map(r => [
+        nameOf(r), r.date, formatTime(r.checkInAt), formatTime(r.checkOutAt),
       ]),
     ];
     const blob = new Blob(
-      [rows.map((row) => row.map(csvCell).join(',')).join('\n')],
-      { type: 'text/csv;charset=utf-8' },
+      [rows.map(row => row.map(csvCell).join(',')).join('\n')],
+      { type: 'text/csv;charset=utf-8' }
     );
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -192,8 +207,6 @@ export default function CompanyAttendance() {
     marginBottom: 18,
   };
 
-  const history = Array.isArray(liveRecord?.history) ? liveRecord.history : [];
-
   return (
     <main style={{ padding: 16, background: '#f2f6f3', minHeight: '100vh' }}>
       <h2>Company Attendance</h2>
@@ -205,44 +218,50 @@ export default function CompanyAttendance() {
 
       <section style={panel}>
         <h3>Live Salesman Tracking</h3>
-        {active.length === 0 ? (
+        <p className="text-secondary">Duty par salesman: {active.length}</p>
+
+        {!attendance.loaded ? (
+          <p>Attendance server se load ho rahi hai...</p>
+        ) : active.length === 0 ? (
           <p>Abhi koi salesman duty par nahi hai.</p>
         ) : (
           <>
-            <label htmlFor="salesman-select">Salesman select karo</label>
-            <select
-              id="salesman-select"
-              className="form-select my-2"
-              value={selected?.id || ''}
-              onChange={(e) => setSelectedId(e.target.value)}
-            >
-              {active.map((r) => (
-                <option key={r.id} value={r.id}>{nameOf(r)}</option>
-              ))}
-            </select>
-            <p>Check in: {formatTime(selected?.checkInAt)}</p>
-            <SalesmanMap live={liveRecord} name={nameOf(selected)} />
-            <p style={{ marginTop: 10 }}>
-              Last update: {formatTime(liveRecord?.updatedAt)}
-            </p>
-            <h4>Location history</h4>
-            {history.length === 0 ? <p>Abhi history nahi hai.</p> : (
-              <div style={{ overflowX: 'auto' }}>
-                <table className="table">
-                  <thead>
-                    <tr><th>Time</th><th>Latitude</th><th>Longitude</th></tr>
-                  </thead>
-                  <tbody>
-                    {[...history].reverse().map((entry, i) => (
-                      <tr key={i}>
-                        <td>{formatTime(entry.updatedAt || entry.timestamp || entry.time)}</td>
-                        <td>{entry.latitude ?? entry.location?.latitude ?? '—'}</td>
-                        <td>{entry.longitude ?? entry.location?.longitude ?? '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+            <div className="mx-auto mb-3" style={{ maxWidth: 420 }}>
+              <label htmlFor="salesman-select" className="form-label fw-bold">
+                Salesman select karo
+              </label>
+              <select
+                id="salesman-select"
+                className="form-select"
+                value={selected?.id || ''}
+                onChange={e => setSelectedId(e.target.value)}
+              >
+                <option value="">Select salesman</option>
+                {active.map(r => (
+                  <option key={r.id} value={r.id}>{nameOf(r)}</option>
+                ))}
+              </select>
+            </div>
+
+            {!selected ? (
+              <p className="text-secondary">Map dekhne ke liye salesman select karo.</p>
+            ) : (
+              <>
+                <h5>{nameOf(selected)}</h5>
+                <p>Check in: {formatTime(selected.checkInAt)}</p>
+                {!live.loaded ? (
+                  <p>Live location server se load ho rahi hai...</p>
+                ) : liveRecord ? (
+                  <>
+                    <SalesmanMap live={liveRecord} name={nameOf(selected)} />
+                    <p className="mt-2 mb-0">
+                      Last update: {formatTime(liveRecord.updatedAt)}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-secondary">Abhi current location nahi aayi.</p>
+                )}
+              </>
             )}
           </>
         )}
@@ -251,7 +270,7 @@ export default function CompanyAttendance() {
       <section style={panel}>
         <h3>Leave Requests</h3>
         {leaves.rows.length === 0 && <p>Koi leave request nahi hai.</p>}
-        {leaves.rows.map((r) => (
+        {leaves.rows.map(r => (
           <div key={r.id} style={{ borderBottom: '1px solid #ddd', padding: '12px 0' }}>
             <strong>{nameOf(r)}</strong>
             <p>{r.reason || '—'} · {r.status || 'pending'}</p>
@@ -277,19 +296,20 @@ export default function CompanyAttendance() {
             className="form-control"
             style={{ width: 'auto' }}
             value={month}
-            onChange={(e) => setMonth(e.target.value)}
+            onChange={e => setMonth(e.target.value)}
           />
           <button className="btn btn-success" onClick={exportCSV}>Download CSV</button>
         </div>
         <div style={{ overflowX: 'auto' }}>
           <table className="table">
             <thead>
-              <tr><th>Salesman</th><th>Check in</th><th>Check out</th></tr>
+              <tr><th>Salesman</th><th>Date</th><th>Check in</th><th>Check out</th></tr>
             </thead>
             <tbody>
-              {monthly.map((r) => (
+              {monthly.map(r => (
                 <tr key={r.id}>
                   <td>{nameOf(r)}</td>
+                  <td>{r.date || '—'}</td>
                   <td>{formatTime(r.checkInAt)}</td>
                   <td>{r.checkOutAt ? formatTime(r.checkOutAt) : 'On duty'}</td>
                 </tr>

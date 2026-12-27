@@ -5,10 +5,10 @@ import {
   where,
   onSnapshot,
   addDoc,
-  updateDoc,
   setDoc,
-  deleteDoc,
   doc,
+  deleteField,
+  writeBatch,
   serverTimestamp,
   getFirestore,
 } from 'firebase/firestore';
@@ -34,7 +34,7 @@ function getToday() {
 }
 
 function formatTime(timestamp) {
-  if (!timestamp?.toDate) return 'Pending';
+  if (!timestamp?.toDate) return '—';
   return timestamp.toDate().toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
@@ -81,6 +81,15 @@ function leaveBadge(status) {
   return <span className="badge bg-warning text-dark">Pending</span>;
 }
 
+function stopTracker(tracker) {
+  if (!tracker) return;
+  tracker.stopped = true;
+  if (tracker.watchId !== null) {
+    navigator.geolocation.clearWatch(tracker.watchId);
+    tracker.watchId = null;
+  }
+}
+
 export default function SalesmanAttendance({ salesmanProfile }) {
   const [todayRecord, setTodayRecord] = useState(null);
   const [attendance, setAttendance] = useState([]);
@@ -98,14 +107,18 @@ export default function SalesmanAttendance({ salesmanProfile }) {
   const trackingRef = useRef(null);
   const today = getToday();
   const salesmanId = salesmanProfile?.id;
+  const salesmanName = salesmanProfile?.name || '';
+
   const activeId = todayRecord && !todayRecord.checkOutAt
     ? todayRecord.id
     : null;
 
   useEffect(() => {
-    if (!salesmanId) return;
     setAttendanceLoaded(false);
     setTodayRecord(null);
+    setAttendance([]);
+    setLeaves([]);
+    if (!salesmanId) return;
 
     const attendanceQuery = query(
       collection(db, 'attendance'),
@@ -173,8 +186,6 @@ export default function SalesmanAttendance({ salesmanProfile }) {
       queue: Promise.resolve(),
     };
     trackingRef.current = tracker;
-
-    const history = [];
     setTrackingStatus('Current location ka intezar hai...');
 
     tracker.watchId = navigator.geolocation.watchPosition(
@@ -187,22 +198,22 @@ export default function SalesmanAttendance({ salesmanProfile }) {
           accuracy: position.coords.accuracy,
         };
 
-        history.push({ time: position.timestamp, location });
-        if (history.length > 200) history.shift();
-        const points = [...history];
-
         tracker.queue = tracker.queue.then(async () => {
           if (tracker.stopped) return;
 
           try {
+            // Bina merge ke purana document replace hota hai.
+            // Location history save nahi hoti.
             await setDoc(liveRef, {
+              attendanceId: activeId,
               salesmanId,
+              salesmanName,
               location,
               updatedAt: serverTimestamp(),
-              history: points,
             });
+
             if (!tracker.stopped) {
-              setTrackingStatus('Location company dashboard ko bhej di gayi.');
+              setTrackingStatus('Current location company ko bhej di gayi.');
             }
           } catch (err) {
             if (!tracker.stopped) {
@@ -212,9 +223,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         });
       },
       err => {
-        if (!tracker.stopped) {
-          setTrackingStatus(gpsError(err));
-        }
+        if (!tracker.stopped) setTrackingStatus(gpsError(err));
       },
       {
         enableHighAccuracy: true,
@@ -224,11 +233,10 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     );
 
     return () => {
-      tracker.stopped = true;
-      navigator.geolocation.clearWatch(tracker.watchId);
+      stopTracker(tracker);
       if (trackingRef.current === tracker) trackingRef.current = null;
     };
-  }, [activeId, salesmanId, trackingVersion]);
+  }, [activeId, salesmanId, salesmanName, trackingVersion]);
 
   async function handleCheckIn() {
     if (loading || !attendanceLoaded || todayRecord || !salesmanId) return;
@@ -238,15 +246,13 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     setMessage('');
 
     try {
-      const location = await getLocation();
+      await getLocation();
       await addDoc(collection(db, 'attendance'), {
         salesmanId,
-        salesmanName: salesmanProfile.name,
+        salesmanName,
         date: today,
         checkInAt: serverTimestamp(),
-        checkInLocation: location,
         checkOutAt: null,
-        checkOutLocation: null,
       });
       setMessage('Check In successful!');
     } catch (err) {
@@ -262,35 +268,26 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     setLoading(true);
     setError('');
     setMessage('');
-    let trackerStopped = false;
+    const tracker = trackingRef.current;
 
     try {
-      const location = await getLocation();
-      const tracker = trackingRef.current;
+      stopTracker(tracker);
+      if (tracker) await tracker.queue;
 
-      if (tracker) {
-        tracker.stopped = true;
-        navigator.geolocation.clearWatch(tracker.watchId);
-        trackerStopped = true;
-        await tracker.queue;
-      }
-
-      await updateDoc(doc(db, 'attendance', todayRecord.id), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'attendance', todayRecord.id), {
         checkOutAt: serverTimestamp(),
-        checkOutLocation: location,
+        checkInLocation: deleteField(),
+        checkOutLocation: deleteField(),
       });
+      batch.delete(doc(db, 'liveAttendance', todayRecord.id));
+      await batch.commit();
 
-      setMessage('Check Out successful!');
       setTrackingStatus('');
-
-      try {
-        await deleteDoc(doc(db, 'liveAttendance', todayRecord.id));
-      } catch (err) {
-        setError(`Check Out save ho gaya, live record delete nahi hua: ${err.message}`);
-      }
+      setMessage('Check Out successful! Live location delete ho gayi.');
     } catch (err) {
-      setError(err.message || 'Check Out nahi ho saka.');
-      if (trackerStopped) setTrackingVersion(value => value + 1);
+      setError(`Check Out complete nahi hua: ${err.message}`);
+      if (tracker?.stopped) setTrackingVersion(value => value + 1);
     } finally {
       setLoading(false);
     }
@@ -315,7 +312,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
     try {
       await addDoc(collection(db, 'leaveRequests'), {
         salesmanId,
-        salesmanName: salesmanProfile.name,
+        salesmanName,
         startDate,
         endDate,
         reason: reason.trim(),
@@ -386,7 +383,7 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             type="button"
             className="btn btn-success"
             onClick={handleCheckIn}
-            disabled={loading || !attendanceLoaded || checkedIn}
+            disabled={loading || !attendanceLoaded || checkedIn || !salesmanId}
           >
             <LogIn size={17} className="me-2" />
             {loading && !checkedIn ? 'Please wait...' : 'Check In'}
@@ -398,22 +395,18 @@ export default function SalesmanAttendance({ salesmanProfile }) {
             disabled={loading || !checkedIn || checkedOut}
           >
             <LogOut size={17} className="me-2" />
-            Check Out
+            {loading && checkedIn ? 'Please wait...' : 'Check Out'}
           </button>
         </div>
 
-        <small className="text-secondary mt-3">
-          <MapPin size={14} className="me-1" />
-          Check In aur Check Out par GPS permission zaroori hai.
-        </small>
-
         {activeId && (
           <div className="alert alert-info mt-3 mb-0">
+            <MapPin size={16} className="me-1" />
             <strong>Current Location:</strong>{' '}
             {trackingStatus || 'Location start ho rahi hai...'}
             <div className="small mt-1">
-              Duty ke dauran location company dashboard ko bheji jati hai.
-              Page khula rakhein.
+              Duty ke dauran page khula rakhein. Check Out par live
+              location delete ho jayegi.
             </div>
           </div>
         )}
@@ -489,7 +482,9 @@ export default function SalesmanAttendance({ salesmanProfile }) {
         <div className="table-responsive">
           <table className="table table-hover align-middle">
             <thead>
-              <tr><th>From</th><th>To</th><th>Reason</th><th>Status</th></tr>
+              <tr>
+                <th>From</th><th>To</th><th>Reason</th><th>Status</th>
+              </tr>
             </thead>
             <tbody>
               {leaves.map(leave => (
